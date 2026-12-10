@@ -11,6 +11,10 @@ import { contextMenuSourceOf } from "../../contextMenuSource";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useUiStateStore } from "../../uiStateStore";
 import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "../Sidebar.logic";
+import {
+  resolveExternalFolderDot,
+  useExternalSessionStatusMap,
+} from "../../custom/externalSessionStatus";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -56,20 +60,25 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   const { group, collapsed, hiddenThreads } = props;
   const rowId = sidebarFolderRowId(group.projectKey);
   const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
+  const externalStatusMap = useExternalSessionStatusMap();
   const hasHiddenThreads = hiddenThreads.length > 0;
-  const dot = hasHiddenThreads
-    ? resolveSidebarFolderDot(
-        hiddenThreads.map((thread) => ({
-          ...thread,
-          lastVisitedAt: resolveThreadLastVisitedAt(
-            thread.lastVisitedAt,
-            localLastVisitedAtById[
-              scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))
-            ],
-          ),
-        })),
-      )
+  const threadsWithVisited = hasHiddenThreads
+    ? hiddenThreads.map((thread) => ({
+        ...thread,
+        lastVisitedAt: resolveThreadLastVisitedAt(
+          thread.lastVisitedAt,
+          localLastVisitedAtById[scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))],
+        ),
+      }))
+    : [];
+  const nativeDot = hasHiddenThreads ? resolveSidebarFolderDot(threadsWithVisited) : null;
+  const externalDot = hasHiddenThreads
+    ? resolveExternalFolderDot(threadsWithVisited, externalStatusMap)
     : null;
+  const dot =
+    nativeDot === "attention" || externalDot === "attention"
+      ? "attention"
+      : (nativeDot ?? externalDot);
   const hasCount = collapsed && hiddenThreads.length > 0;
   return (
     <li

@@ -298,6 +298,8 @@ import {
   SidebarProjectFolderHeader,
   sidebarFolderRowId,
 } from "./sidebar/SidebarProjectFolderHeader";
+import { useExternalSessionStatusMap, useSubProjectsByRoot } from "../custom/externalSessionStatus";
+import { groupThreadsBySubProject, SidebarSubProjectHeader } from "../custom/subProjectGrouping";
 import {
   SidebarDragBoundary,
   SidebarSectionHeader,
@@ -1041,6 +1043,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   });
   const boringSidebarEnabled = useClientSettings((settings) => settings.boringSidebarEnabled);
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
+  const externalStatusMap = useExternalSessionStatusMap();
+  const subProjectsByRoot = useSubProjectsByRoot();
+  const [collapsedSubProjects, setCollapsedSubProjects] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = window.localStorage.getItem("t3code:custom:subproject-collapsed");
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const toggleSubProject = useStableCallback((subKey: string) => {
+    setCollapsedSubProjects((prev) => {
+      const next = { ...prev, [subKey]: !prev[subKey] };
+      try {
+        window.localStorage.setItem("t3code:custom:subproject-collapsed", JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  });
   const storedRowLayout = useClientSettings((settings) => settings.sidebarRowLayout);
   const newThreadContext = useHandleNewThread();
   // Row callbacks capture only the handler; the rest of the context changes with the route.
@@ -3946,8 +3969,38 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               onContextMenu={handleProjectFolderContextMenu}
                             />,
                           );
-                          for (const thread of folder.threads) {
-                            items.push(renderThreadRow(thread, "active", folderRow));
+                          const subBuckets = !folder.collapsed
+                            ? groupThreadsBySubProject(
+                                folder.group,
+                                folder.threads,
+                                subProjectsByRoot,
+                              )
+                            : null;
+                          if (subBuckets !== null) {
+                            for (const bucket of subBuckets) {
+                              const subKey = `${folder.group.projectKey}::${bucket.key}`;
+                              const subCollapsed = Boolean(collapsedSubProjects[subKey]);
+                              items.push(
+                                <SidebarSubProjectHeader
+                                  key={`sub-project:${subKey}`}
+                                  label={bucket.label}
+                                  count={bucket.threads.length}
+                                  collapsed={subCollapsed}
+                                  threads={bucket.threads}
+                                  externalStatusMap={externalStatusMap}
+                                  onToggle={() => toggleSubProject(subKey)}
+                                />,
+                              );
+                              if (!subCollapsed) {
+                                for (const thread of bucket.threads) {
+                                  items.push(renderThreadRow(thread, "active", folderRow));
+                                }
+                              }
+                            }
+                          } else {
+                            for (const thread of folder.threads) {
+                              items.push(renderThreadRow(thread, "active", folderRow));
+                            }
                           }
                           if (showMore || folder.canShowLess) {
                             items.push(

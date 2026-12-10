@@ -1,4 +1,8 @@
 import { formatModelSlugName } from "@t3tools/shared/model";
+import {
+  resolveExternalThreadBadge,
+  useExternalSessionStatusMap,
+} from "../../custom/externalSessionStatus";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
@@ -919,8 +923,16 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
-  const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
-  const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
+  const externalStatusMap = useExternalSessionStatusMap();
+  const rawIsUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
+  const rawStatus = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
+  const externalBadge =
+    rawStatus === "ready" && !rawIsUnread
+      ? resolveExternalThreadBadge(thread.id, lastVisitedAt, externalStatusMap)
+      : null;
+  const isUnread = rawIsUnread || externalBadge === "unread";
+  const status =
+    externalBadge === "working" ? "working" : externalBadge === "input" ? "input" : rawStatus;
   const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
   const wokeAtDate = props.wokeAt === null ? null : parseTimestampDate(props.wokeAt);
   const isWoke =
