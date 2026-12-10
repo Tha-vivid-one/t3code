@@ -12,8 +12,8 @@ use tauri::{Manager, RunEvent};
 
 const SERVER_HOST: &str = "127.0.0.1";
 const SERVER_PORT: u16 = 3773;
-const FORK_SERVER_ENTRY: &str =
-    "/Users/jarretttruett/Documents/Projects/t3code/apps/server/dist/bin.mjs";
+const CUSTOM_SERVER_REL_ENTRY: &str = ".t3/custom-server/dist/bin.mjs";
+const CUSTOM_SERVER_REL_LOG: &str = ".t3/userdata/logs/custom-server.log";
 
 struct ServerProcessState(Mutex<Option<Child>>);
 
@@ -77,12 +77,30 @@ fn stop_stock_t3_if_running() {
     }
 }
 
-fn spawn_custom_server(pairing_url: Arc<Mutex<Option<String>>>) -> Result<Child, String> {
-    let entry = std::env::var("T3_CUSTOM_SERVER_ENTRY")
-        .unwrap_or_else(|_| FORK_SERVER_ENTRY.to_string());
-    let node_bin = resolve_node_binary();
-
+fn read_pairing_url_from_log() -> Option<String> {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/jarretttruett".to_string());
+    let log_path = PathBuf::from(home).join(CUSTOM_SERVER_REL_LOG);
+    let content = std::fs::read_to_string(log_path).ok()?;
+    let mut latest: Option<String> = None;
+    for line in content.lines() {
+        if let Some(rest) = line.trim().strip_prefix("Pairing URL:") {
+            let url = rest.trim().to_string();
+            if !url.is_empty() {
+                latest = Some(url);
+            }
+        }
+    }
+    latest
+}
+
+fn spawn_custom_server(pairing_url: Arc<Mutex<Option<String>>>) -> Result<Child, String> {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/jarretttruett".to_string());
+    let default_entry = PathBuf::from(&home)
+        .join(CUSTOM_SERVER_REL_ENTRY)
+        .to_string_lossy()
+        .into_owned();
+    let entry = std::env::var("T3_CUSTOM_SERVER_ENTRY").unwrap_or(default_entry);
+    let node_bin = resolve_node_binary();
     let enriched_path = format!(
         "/opt/homebrew/bin:/usr/local/bin:{home}/.bun/bin:{home}/.cargo/bin:{home}/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
     );
@@ -246,6 +264,7 @@ fn main() {
                     .lock()
                     .ok()
                     .and_then(|g| g.clone())
+                    .or_else(read_pairing_url_from_log)
                     .unwrap_or_else(|| format!("http://{SERVER_HOST}:{SERVER_PORT}/"));
 
                 if let Some(win) = app_handle.get_webview_window("main") {

@@ -78,9 +78,6 @@ let latestStatusSnapshot: ExternalStatusSnapshot = {
   statuses: {},
 };
 
-// Cache workspace roots from ProjectService for GET /api/custom/subprojects
-let cachedProjectRoots: ReadonlyArray<string> = [];
-
 function normalizeIso(raw: string | null | undefined, fallback: string): string {
   if (!raw || typeof raw !== "string") return fallback;
   const trimmed = raw.trim();
@@ -93,12 +90,17 @@ function normalizeIso(raw: string | null | undefined, fallback: string): string 
   return new Date(parsed).toISOString();
 }
 
+const SUBPROJECTS_CACHE_PATH = NodePath.join(
+  HOME_DIR,
+  ".t3",
+  "userdata",
+  "custom-subprojects.json",
+);
+
 function canonicalPath(p: string): string {
-  try {
-    return NodeFS.realpathSync(NodePath.resolve(p));
-  } catch {
-    return NodePath.resolve(p);
-  }
+  const norm = NodePath.resolve(p);
+  // Normalize the known macOS symlink alias without touching ~/Documents on disk
+  return norm.replace("/Documents/01 Projects/Valt/", "/Documents/Projects/Hashcash/Valt/");
 }
 
 function parseWorkspaceUris(raw: string | null | undefined): string[] {
@@ -291,7 +293,7 @@ function splitClaudeWorktree(cwd: string): { projectRoot: string; worktreePath: 
   const idx = norm.indexOf(marker);
   if (idx !== -1) {
     const parent = norm.slice(0, idx);
-    if (parent && NodeFS.existsSync(parent)) {
+    if (parent) {
       return { projectRoot: parent, worktreePath: norm };
     }
   }
@@ -463,17 +465,20 @@ function parseClaudeTranscript(
   };
 }
 
-function discoverSubProjectsForRoot(workspaceRoot: string): string[] {
-  const subDir = NodePath.join(workspaceRoot, "projects");
+function readCachedSubProjects(): Record<string, string[]> {
   try {
-    if (!NodeFS.existsSync(subDir) || !NodeFS.statSync(subDir).isDirectory()) return [];
-    return NodeFS.readdirSync(subDir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
-      .map((entry) => entry.name)
-      .sort((a, b) => a.localeCompare(b));
+    if (!NodeFS.existsSync(SUBPROJECTS_CACHE_PATH)) return {};
+    const parsed: unknown = JSON.parse(NodeFS.readFileSync(SUBPROJECTS_CACHE_PATH, "utf8"));
+    if (typeof parsed === "object" && parsed !== null && "byWorkspaceRoot" in parsed) {
+      const inner = (parsed as { byWorkspaceRoot?: unknown }).byWorkspaceRoot;
+      if (typeof inner === "object" && inner !== null) {
+        return inner as Record<string, string[]>;
+      }
+    }
   } catch {
-    return [];
+    // Ignore malformed cache
   }
+  return {};
 }
 
 export class ExternalSessionWatcher extends Context.Service<
@@ -1073,15 +1078,12 @@ const make = Effect.gen(function* () {
   const sweepOnce = Effect.fn("ExternalSessionWatcher.sweepOnce")(function* () {
     const snap = yield* projects.snapshot.pipe(Effect.option);
     const projectByCanon = new Map<string, ProjectId>();
-    const roots: string[] = [];
     if (Option.isSome(snap)) {
       for (const proj of snap.value.projects) {
         if (proj.deletedAt !== null) continue;
         projectByCanon.set(canonicalPath(proj.workspaceRoot), proj.id);
-        roots.push(proj.workspaceRoot);
       }
     }
-    cachedProjectRoots = roots;
 
     const statuses: Record<string, ExternalSessionStatusEntry> = {};
     yield* syncAntigravity(projectByCanon, statuses).pipe(Effect.ignoreCause);
@@ -1097,6 +1099,11 @@ const make = Effect.gen(function* () {
     yield* Effect.sleep(Duration.seconds(2)).pipe(
       Effect.andThen(
         sweepOnce().pipe(
+          Effect.tap(() =>
+            Effect.logDebug("ExternalSessionWatcher sweep completed", {
+              trackedCount: Object.keys(latestStatusSnapshot.statuses).length,
+            }),
+          ),
           Effect.repeat(Schedule.spaced(Duration.millis(POLL_INTERVAL_MS))),
           Effect.catchCause((cause) =>
             Effect.logWarning("ExternalSessionWatcher loop failed", { cause }),
@@ -1133,13 +1140,7 @@ export const layerSubProjectsRoute = HttpRouter.add(
   "GET",
   "/api/custom/subprojects",
   Effect.sync(() => {
-    const byWorkspaceRoot: Record<string, string[]> = {};
-    for (const root of cachedProjectRoots) {
-      const subs = discoverSubProjectsForRoot(root);
-      if (subs.length > 0) {
-        byWorkspaceRoot[root] = subs;
-      }
-    }
+    const byWorkspaceRoot = readCachedSubProjects();
     return HttpServerResponse.jsonUnsafe({ byWorkspaceRoot });
   }),
 );

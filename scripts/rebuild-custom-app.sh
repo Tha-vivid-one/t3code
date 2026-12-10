@@ -4,10 +4,26 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="T3 Code Custom.app"
 DEST_APP="/Applications/${APP_NAME}"
+CUSTOM_SERVER_DIR="${HOME}/.t3/custom-server"
+PLIST_PATH="${HOME}/Library/LaunchAgents/com.jarrett.t3code-custom-server.plist"
+UID_NUM="$(id -u)"
 
 echo "==> Building web + server bundles..."
 cd "$REPO_DIR"
 ./node_modules/.bin/vp run --filter @t3tools/web --filter t3 build
+
+echo "==> Deploying custom server to ${CUSTOM_SERVER_DIR}..."
+launchctl bootout "gui/${UID_NUM}" "$PLIST_PATH" >/dev/null 2>&1 || true
+rm -rf "$CUSTOM_SERVER_DIR"
+npx --yes pnpm@12.26.0 --filter t3 --prod deploy "$CUSTOM_SERVER_DIR"
+cp "$REPO_DIR/scripts/monitor-bloat.py" "$CUSTOM_SERVER_DIR/monitor-bloat.py"
+
+echo "==> Refreshing sub-projects cache & restarting background server..."
+python3 "$REPO_DIR/scripts/monitor-bloat.py" >/dev/null
+rm -f "${HOME}/.t3/userdata/logs/custom-server.log"
+if [[ -f "$PLIST_PATH" ]]; then
+  launchctl bootstrap "gui/${UID_NUM}" "$PLIST_PATH"
+fi
 
 echo "==> Building Tauri (WKWebView) app..."
 cd "$REPO_DIR/apps/tauri-shell"
@@ -19,11 +35,9 @@ if [[ ! -d "$SRC_APP" ]]; then
   exit 1
 fi
 
-echo "==> Stopping running T3 Code Custom (if any)..."
+echo "==> Installing to ${DEST_APP}..."
 osascript -e 'tell application "T3 Code Custom" to quit' >/dev/null 2>&1 || true
 sleep 1
-
-echo "==> Installing to ${DEST_APP}..."
 rm -rf "$DEST_APP"
 cp -R "$SRC_APP" "$DEST_APP"
 
