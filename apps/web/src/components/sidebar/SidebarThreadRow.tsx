@@ -724,6 +724,8 @@ type SidebarThreadRowProps = {
   /** Projects whose icons the row tries, in order, when its own checkout has none. */
   projectIconFallbacks?: ReadonlyArray<EnvironmentProject> | undefined;
   projectDisplayName: string | null;
+  subProjectTag?: { readonly label: string; readonly badgeClass: string } | null | undefined;
+  treeRailClassName?: string | undefined;
   providerEntryByInstanceId: ReadonlyMap<string, SidebarProviderEntry>;
   timestampFormat: TimestampFormat;
   onThreadClick: (event: ReactMouseEvent, threadRef: ScopedThreadRef) => void;
@@ -1607,11 +1609,21 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         return props.projectDisplayName ? (
           <span
             className={cn(
-              "truncate font-normal text-secondary-label text-xs",
+              "inline-flex min-w-0 items-center gap-1.5 font-normal text-secondary-label text-xs",
               sidebarRowItemFlexClassName(token, titleStretches),
             )}
           >
-            {props.projectDisplayName}
+            <span className="truncate">{props.projectDisplayName}</span>
+            {props.subProjectTag ? (
+              <span
+                className={cn(
+                  "shrink-0 rounded-full px-1.5 py-0.5 font-medium text-2xs leading-none",
+                  props.subProjectTag.badgeClass,
+                )}
+              >
+                {props.subProjectTag.label}
+              </span>
+            ) : null}
           </span>
         ) : null;
       case "environment":
@@ -1821,6 +1833,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           // A dragged row sits at the depth the drop gives it.
           (props.dragInGroup ?? outline) && "ps-5",
           outline && "relative",
+          props.treeRailClassName,
         )}
       >
         {outline && props.dragInGroup !== false ? (
@@ -2107,6 +2120,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         "list-none py-0.5 [content-visibility:auto]",
         sortable?.isDragging && "relative z-20",
         props.dragInGroup && "ps-5",
+        props.treeRailClassName,
       )}
       style={{ ...sortableRootProps.style, containIntrinsicSize: `auto ${cardHeight}` }}
     >

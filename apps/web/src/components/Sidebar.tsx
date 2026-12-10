@@ -79,7 +79,7 @@ import {
 } from "@t3tools/contracts";
 import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
 
-import { ChevronDownIcon, PlusIcon } from "lucide-react";
+import { ChevronDownIcon, FolderTreeIcon, ListIcon, PlusIcon } from "lucide-react";
 import {
   memo,
   useEffect,
@@ -143,7 +143,7 @@ import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerAdvanceToNextThread } from "../advanceToNextThread";
 import { registerSettleAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
-import { useClientSettings } from "../hooks/useSettings";
+import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useNowMinute } from "../hooks/useNowMinute";
@@ -273,7 +273,7 @@ import {
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
-import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
+import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
 import {
   composerDraftHasUserContent,
@@ -299,7 +299,15 @@ import {
   sidebarFolderRowId,
 } from "./sidebar/SidebarProjectFolderHeader";
 import { useExternalSessionStatusMap, useSubProjectsByRoot } from "../custom/externalSessionStatus";
-import { groupThreadsBySubProject, SidebarSubProjectHeader } from "../custom/subProjectGrouping";
+import {
+  groupThreadsBySubProject,
+  orderProjectFoldersHierarchically,
+  resolveProjectVisualAccent,
+  resolveSubProjectVisualAccent,
+  resolveThreadSubProjectTag,
+  SidebarSubProjectHeader,
+  treeRailClassForThread,
+} from "../custom/subProjectGrouping";
 import {
   SidebarDragBoundary,
   SidebarSectionHeader,
@@ -3505,6 +3513,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           <SidebarGroup className="z-[1]">
             <SidebarThreadHeader
               hasProjects={projectGroups.length > 0}
+              viewToggle={
+                <SidebarHeaderIconButton
+                  label={
+                    boringSidebarEnabled
+                      ? gt`Switch to flat thread list`
+                      : gt`Group by project and sub-project`
+                  }
+                  aria-pressed={boringSidebarEnabled}
+                  onClick={() => {
+                    void updateClientSettings({ boringSidebarEnabled: !boringSidebarEnabled });
+                  }}
+                >
+                  {boringSidebarEnabled ? <FolderTreeIcon /> : <ListIcon />}
+                </SidebarHeaderIconButton>
+              }
               projectScope={
                 <SidebarProjectScopeMenu
                   scopeGroups={scopeGroups}
@@ -3717,10 +3740,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       section: SidebarSection,
                       // The tree row of the project folder this row sits in.
                       folderRow?: string,
+                      treeRailClassName?: string,
+                      insideSubProject?: boolean,
                     ) => {
                       const threadKey = scopedThreadKey(
                         scopeThreadRef(thread.environmentId, thread.id),
                       );
+                      const threadProject =
+                        projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null;
+                      const subProjectTag =
+                        insideSubProject || !threadProject
+                          ? null
+                          : resolveThreadSubProjectTag(
+                              threadProject.workspaceRoot,
+                              thread.title,
+                              subProjectsByRoot,
+                            );
                       const isCard =
                         section === "active" || section === "pinned" || section === "working";
                       const outline = outlines.get(threadKey);
@@ -3808,9 +3843,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           environmentMachine={
                             environmentMachineById.get(thread.environmentId) ?? "server"
                           }
-                          project={
-                            projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null
-                          }
+                          project={threadProject}
                           projectIconFallbacks={projectIconFallbacksByKey.get(
                             `${thread.environmentId}:${thread.projectId}`,
                           )}
@@ -3819,6 +3852,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               `${thread.environmentId}:${thread.projectId}`,
                             ) ?? null
                           }
+                          subProjectTag={subProjectTag}
+                          treeRailClassName={treeRailClassName}
                           providerEntryByInstanceId={
                             providerEntriesByEnvironment.get(thread.environmentId) ??
                             EMPTY_PROVIDER_ENTRIES
@@ -3955,15 +3990,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         continue;
                       }
                       if (projectFolders !== null && item.marker === "active-placeholder") {
-                        for (const folder of projectFolders) {
+                        const orderedFolders = orderProjectFoldersHierarchically(projectFolders);
+                        for (const { folder, nestDepth } of orderedFolders) {
                           const folderRow = sidebarFolderRowId(folder.group.projectKey);
                           const showMore = !folder.collapsed && folder.hiddenThreads.length > 0;
+                          const folderAccent = resolveProjectVisualAccent(folder.group);
+                          const allFolderThreads = [...folder.threads, ...folder.hiddenThreads];
                           items.push(
                             <SidebarProjectFolderHeader
                               key={`project-folder:${folder.group.projectKey}`}
                               group={folder.group}
                               collapsed={folder.collapsed}
                               hiddenThreads={folder.hiddenThreads}
+                              allThreads={allFolderThreads}
+                              nestDepth={nestDepth}
                               onToggle={toggleProjectFolder}
                               onNewThread={startThreadInProjectFolder}
                               onContextMenu={handleProjectFolderContextMenu}
@@ -3980,33 +4020,67 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             for (const bucket of subBuckets) {
                               const subKey = `${folder.group.projectKey}::${bucket.key}`;
                               const subCollapsed = Boolean(collapsedSubProjects[subKey]);
+                              const subAccent = resolveSubProjectVisualAccent(bucket.key);
+                              const subThreadRail = treeRailClassForThread(
+                                subAccent,
+                                "subproject",
+                                nestDepth,
+                              );
                               items.push(
                                 <SidebarSubProjectHeader
                                   key={`sub-project:${subKey}`}
+                                  bucketKey={bucket.key}
                                   label={bucket.label}
                                   count={bucket.threads.length}
                                   collapsed={subCollapsed}
                                   threads={bucket.threads}
                                   externalStatusMap={externalStatusMap}
+                                  parentAccent={folderAccent}
+                                  nestDepth={nestDepth}
                                   onToggle={() => toggleSubProject(subKey)}
                                 />,
                               );
                               if (!subCollapsed) {
                                 for (const thread of bucket.threads) {
-                                  items.push(renderThreadRow(thread, "active", folderRow));
+                                  items.push(
+                                    renderThreadRow(
+                                      thread,
+                                      "active",
+                                      folderRow,
+                                      subThreadRail,
+                                      true,
+                                    ),
+                                  );
                                 }
                               }
                             }
                           } else {
+                            const projectThreadRail = treeRailClassForThread(
+                              folderAccent,
+                              "project",
+                              nestDepth,
+                            );
                             for (const thread of folder.threads) {
-                              items.push(renderThreadRow(thread, "active", folderRow));
+                              items.push(
+                                renderThreadRow(
+                                  thread,
+                                  "active",
+                                  folderRow,
+                                  projectThreadRail,
+                                  false,
+                                ),
+                              );
                             }
                           }
                           if (showMore || folder.canShowLess) {
                             items.push(
                               <li
                                 key={`project-folder-more:${folder.group.projectKey}`}
-                                className="list-none"
+                                className={cn(
+                                  "list-none border-l-2 pl-2",
+                                  nestDepth === 0 ? "ml-2.5" : nestDepth === 1 ? "ml-5" : "ml-7",
+                                  folderAccent.railBorder,
+                                )}
                               >
                                 <button
                                   type="button"

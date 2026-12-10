@@ -71,6 +71,46 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const CLAUDE_NOISE_RE =
   /^(?:<local-command-stdout>|<local-command-stderr>|<local-command-caveat>|<bash-stdout>|<bash-stderr>|<task-notification>|<command-name>|<command-message>)/;
 const WAKE_PREFIX_RE = /^\s*(?:<wake(?:\s[^>]*)?>|<project\s+id="chan_)/i;
+const XML_NOTE_RE = /<note\b[^>]*>([\s\S]*?)<\/note>/i;
+const XML_USER_CITED_RE = /<cited\b[^>]*author="user"[^>]*>([\s\S]*?)<\/cited>/i;
+const XML_ANY_CITED_RE = /<cited\b[^>]*>([\s\S]*?)<\/cited>/i;
+const XML_TAG_RE = /<\/?[a-zA-Z][a-zA-Z0-9_-]*(?:\s[^>]*)?>/g;
+const RELAY_BOILERPLATE_RE =
+  /^(?:The (?:note|messages?|message) below (?:was|were|are) (?:written|picked|added) by |User messages are copied verbatim)/i;
+
+function isRawXmlTitle(title: string): boolean {
+  const trimmed = title.trim();
+  return trimmed.startsWith("<") && (trimmed.includes(">") || trimmed.length > 2);
+}
+
+function extractCleanTitle(raw: string): string {
+  if (!raw) return "Untitled thread";
+  let source = raw;
+  const noteMatch = XML_NOTE_RE.exec(source);
+  if (noteMatch?.[1]?.trim()) {
+    source = noteMatch[1];
+  } else {
+    const userCited = XML_USER_CITED_RE.exec(source);
+    if (userCited?.[1]?.trim()) {
+      source = userCited[1];
+    } else {
+      const anyCited = XML_ANY_CITED_RE.exec(source);
+      if (anyCited?.[1]?.trim()) {
+        source = anyCited[1];
+      }
+    }
+  }
+  const withoutTags = source.replace(WAKE_PREFIX_RE, "").replace(XML_TAG_RE, "\n");
+  for (const rawLine of withoutTags.split("\n")) {
+    const line = rawLine.replace(/\s+/g, " ").trim();
+    if (!line || RELAY_BOILERPLATE_RE.test(line)) continue;
+    if (line.length <= 80) return line;
+    const clipped = line.slice(0, 80);
+    const lastSpace = clipped.lastIndexOf(" ");
+    return (lastSpace > 48 ? clipped.slice(0, lastSpace) : clipped).trim();
+  }
+  return "Untitled thread";
+}
 
 // Shared in-memory live status registry served by GET /api/custom/external-status
 let latestStatusSnapshot: ExternalStatusSnapshot = {
@@ -433,10 +473,9 @@ function parseClaudeTranscript(
   }
 
   let title = customTitle ?? aiTitle ?? "";
-  if (!title) {
+  if (!title || isRawXmlTitle(title)) {
     const firstUser = trimmedMessages.find((m) => m.role === "user")?.text ?? "";
-    const cleaned = firstUser.replace(WAKE_PREFIX_RE, "").trim();
-    title = cleaned.split("\n")[0]?.slice(0, 80).trim() || "Untitled thread";
+    title = extractCleanTitle(firstUser);
   }
 
   const recentlyTouched = Date.now() - mtimeMs <= CLAUDE_WORKING_GRACE_MS;
@@ -648,6 +687,14 @@ const make = Effect.gen(function* () {
               );
             }
           }
+          const repairedTitle = isRawXmlTitle(thread.title)
+            ? row.title.trim() && !isRawXmlTitle(row.title)
+              ? row.title.trim()
+              : extractCleanTitle(parsed.messages.find((m) => m.role === "user")?.text ?? "")
+            : null;
+          const nextTitle =
+            repairedTitle && repairedTitle !== "Untitled thread" ? repairedTitle : thread.title;
+          const titleChanged = nextTitle !== thread.title;
           const needsUnsettle =
             (newEvents.length > 0 || isRunning) && thread.settledOverride === "settled";
           if (needsUnsettle) {
@@ -661,13 +708,14 @@ const make = Effect.gen(function* () {
               occurredAt: nowUtc,
               payload: {
                 ...thread,
+                title: nextTitle,
                 updatedAt: updatedUtc,
                 settledOverride: "active",
                 settledAt: null,
                 unsettledAt: nowUtc,
               },
             });
-          } else if (newEvents.length > 0) {
+          } else if (newEvents.length > 0 || titleChanged) {
             const updatedUtc = DateTime.makeUnsafe(effectiveUpdated);
             newEvents.push({
               id: yield* idAllocator.allocate.event({ threadId }),
@@ -677,6 +725,7 @@ const make = Effect.gen(function* () {
               occurredAt: updatedUtc,
               payload: {
                 ...thread,
+                title: nextTitle,
                 updatedAt: updatedUtc,
               },
             });
@@ -713,14 +762,11 @@ const make = Effect.gen(function* () {
       const createdAt = DateTime.makeUnsafe(parsed.messages[0]!.createdAt);
       const updatedAt = DateTime.makeUnsafe(effectiveUpdated);
       const nowUtc = DateTime.makeUnsafe(nowIso);
+      const rawAgTitle = row.title.trim();
       const title =
-        row.title.trim() ||
-        parsed.messages
-          .find((m) => m.role === "user")
-          ?.text.split("\n")[0]
-          ?.slice(0, 80)
-          .trim() ||
-        "Untitled thread";
+        rawAgTitle && !isRawXmlTitle(rawAgTitle)
+          ? rawAgTitle
+          : extractCleanTitle(parsed.messages.find((m) => m.role === "user")?.text ?? "");
 
       const appThread: OrchestrationV2AppThread = {
         createdBy: "system",
@@ -890,6 +936,11 @@ const make = Effect.gen(function* () {
               );
             }
           }
+          const nextTitle =
+            isRawXmlTitle(thread.title) && parsed.title !== "Untitled thread"
+              ? parsed.title
+              : thread.title;
+          const titleChanged = nextTitle !== thread.title;
           const needsUnsettle =
             (newEvents.length > 0 ||
               parsed.liveState === "working" ||
@@ -906,13 +957,14 @@ const make = Effect.gen(function* () {
               occurredAt: nowUtc,
               payload: {
                 ...thread,
+                title: nextTitle,
                 updatedAt: updatedUtc,
                 settledOverride: "active",
                 settledAt: null,
                 unsettledAt: nowUtc,
               },
             });
-          } else if (newEvents.length > 0) {
+          } else if (newEvents.length > 0 || titleChanged) {
             const updatedUtc = DateTime.makeUnsafe(effectiveUpdated);
             newEvents.push({
               id: yield* idAllocator.allocate.event({ threadId }),
@@ -922,6 +974,7 @@ const make = Effect.gen(function* () {
               occurredAt: updatedUtc,
               payload: {
                 ...thread,
+                title: nextTitle,
                 updatedAt: updatedUtc,
               },
             });
