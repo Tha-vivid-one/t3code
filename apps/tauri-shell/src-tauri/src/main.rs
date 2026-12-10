@@ -77,9 +77,9 @@ fn stop_stock_t3_if_running() {
     }
 }
 
-fn read_pairing_url_from_log() -> Option<String> {
+fn take_fresh_pairing_url_from_log() -> Option<String> {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/jarretttruett".to_string());
-    let log_path = PathBuf::from(home).join(CUSTOM_SERVER_REL_LOG);
+    let log_path = PathBuf::from(&home).join(CUSTOM_SERVER_REL_LOG);
     let content = std::fs::read_to_string(log_path).ok()?;
     let mut latest: Option<String> = None;
     for line in content.lines() {
@@ -90,7 +90,19 @@ fn read_pairing_url_from_log() -> Option<String> {
             }
         }
     }
-    latest
+    let url = latest?;
+    let stamp_path = PathBuf::from(&home)
+        .join(".t3")
+        .join("userdata")
+        .join(".tauri-last-paired-url");
+    if let Ok(prev) = std::fs::read_to_string(&stamp_path) {
+        if prev.trim() == url {
+            // One-time pairing token was already redeemed on a previous launch; reuse session cookie.
+            return None;
+        }
+    }
+    let _ = std::fs::write(&stamp_path, &url);
+    Some(url)
 }
 
 fn spawn_custom_server(pairing_url: Arc<Mutex<Option<String>>>) -> Result<Child, String> {
@@ -264,7 +276,7 @@ fn main() {
                     .lock()
                     .ok()
                     .and_then(|g| g.clone())
-                    .or_else(read_pairing_url_from_log)
+                    .or_else(take_fresh_pairing_url_from_log)
                     .unwrap_or_else(|| format!("http://{SERVER_HOST}:{SERVER_PORT}/"));
 
                 if let Some(win) = app_handle.get_webview_window("main") {
