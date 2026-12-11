@@ -176,7 +176,7 @@ fn spawn_custom_server(pairing_url: Arc<Mutex<Option<String>>>) -> Result<Child,
 }
 
 fn build_macos_menu(app: &tauri::App) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    let app_submenu = SubmenuBuilder::new(app, "T3 Code Custom")
+    let app_submenu = SubmenuBuilder::new(app, "v1")
         .about(None)
         .separator()
         .services()
@@ -296,7 +296,7 @@ fn main() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("error while building T3 Code Custom");
+        .expect("error while building v1");
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {

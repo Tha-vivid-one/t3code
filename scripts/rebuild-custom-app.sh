@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-APP_NAME="T3 Code Custom.app"
+APP_NAME="v1.app"
 DEST_APP="/Applications/${APP_NAME}"
 CUSTOM_SERVER_DIR="${HOME}/.t3/custom-server"
 PLIST_PATH="${HOME}/Library/LaunchAgents/com.jarrett.t3code-custom-server.plist"
@@ -36,6 +36,7 @@ if [[ ! -d "$SRC_APP" ]]; then
 fi
 
 echo "==> Installing to ${DEST_APP}..."
+osascript -e 'tell application "v1" to quit' >/dev/null 2>&1 || true
 osascript -e 'tell application "T3 Code Custom" to quit' >/dev/null 2>&1 || true
 sleep 1
 rm -rf "$DEST_APP"
